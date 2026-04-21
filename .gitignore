@@ -1,0 +1,12 @@
+.DS_Store
+node_modules/
+*.log
+.vscode/
+.idea/
+
+# local build/source artefacts (not shipped)
+.source.txt
+our-common-bond-testable.pdf
+.claude/
+icons/icon.svg
+icons/icon-maskable.svg
