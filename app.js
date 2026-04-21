@@ -33,6 +33,7 @@
   // ---------- Data access ----------
   const QS = Array.isArray(window.QUESTIONS) ? window.QUESTIONS : [];
   const CONTENT = window.CONTENT || { chapters: [] };
+  const FACTS = window.FACTS || { quickReference: [], flashcards: [], interview: { sections: [] } };
 
   const VALUES_POOL = QS.filter((q) => q.isValuesMandatory);
   const GENERAL_POOL = QS.filter((q) => !q.isValuesMandatory);
@@ -48,6 +49,31 @@
 
   function pick(arr) {
     return arr[Math.floor(Math.random() * arr.length)];
+  }
+
+  // Rotating non-repeating picker: serves every item once before repeating,
+  // and keeps a short recent-seen window so the last N items never come back-to-back
+  // when the queue rolls over.
+  function makeRotator(pool, recentWindow) {
+    const src = pool.slice();
+    let queue = shuffle(src);
+    const recent = [];
+    const window = Math.min(recentWindow || Math.min(20, Math.floor(src.length / 3)), src.length - 1);
+    return function next() {
+      if (!src.length) return null;
+      if (!queue.length) queue = shuffle(src);
+      let q = queue.shift();
+      // skip anything we've seen recently; if we can't find a non-recent one, accept it
+      let guard = queue.length;
+      while (q && recent.indexOf(q.id) !== -1 && guard-- > 0) {
+        queue.push(q);
+        q = queue.shift();
+      }
+      if (!q) return null;
+      recent.push(q.id);
+      if (recent.length > window) recent.shift();
+      return q;
+    };
   }
 
   function pickMockSet() {
@@ -110,9 +136,12 @@
   const routes = {
     '/home': renderHome,
     '/study': renderStudyIndex,
+    '/facts': renderFacts,
+    '/flashcards': renderFlashcards,
     '/practice': renderPractice,
     '/mock': renderMock,
     '/values': renderValuesDrill,
+    '/interview': renderInterview,
     '/review': renderReview,
     '/stats': renderStats,
   };
@@ -237,9 +266,12 @@
 
     const cards = el('div', { class: 'grid grid-2' }, [
       modeCard('#/study', 'Study', 'Read the testable content by chapter.', CONTENT.chapters.length + ' chapters'),
+      modeCard('#/facts', 'Quick facts', 'Numbers, dates, names — the stuff you have to memorise.', (FACTS.quickReference || []).length + ' grouped sheets'),
+      modeCard('#/flashcards', 'Flashcards', 'Swipe through quick-recall cards.', (FACTS.flashcards || []).length + ' cards in the deck'),
       modeCard('#/practice', 'Practice', 'Endless random questions with instant feedback.', QS.length + ' questions ready'),
       modeCard('#/mock', 'Mock exam', '20 random + 5 values · 45 minutes · real pass rules.', 'Simulate the real test'),
       modeCard('#/values', 'Values drill', 'Master the 5 mandatory values questions.', VALUES_POOL.length + ' values questions'),
+      modeCard('#/interview', 'Interview guide', 'What happens on the day, what to bring, what they ask.', 'Beyond the test'),
       modeCard('#/review', 'Review wrong', 'Revisit questions you got wrong recently.', stats.wrongIds.length + ' queued'),
       modeCard('#/stats', 'Stats', 'See how you’re tracking by topic.', answered ? (pct + '% of ' + answered) : 'No attempts yet'),
     ]);
@@ -327,10 +359,12 @@
     let correct = 0, total = 0;
     const byTopic = {};
     const slot = el('div');
+    const nextQ = makeRotator(QS);
 
     function next() {
       slot.innerHTML = '';
-      const q = pick(QS);
+      const q = nextQ();
+      if (!q) return;
       const right = [
         el('span', { class: 'badge', text: correct + '/' + total + ' correct' }),
         el('button', {
@@ -584,6 +618,7 @@
 
     const sessionStart = Date.now();
     let streak = 0, total = 0, correct = 0;
+    const nextV = makeRotator(VALUES_POOL);
 
     function updateStreak() {
       const dots = streakEl.querySelectorAll('.dots i');
@@ -593,7 +628,8 @@
 
     function next() {
       slot.innerHTML = '';
-      const q = pick(VALUES_POOL);
+      const q = nextV();
+      if (!q) return;
       const { root: card } = questionCard(q, (_chosen, wasCorrect) => {
         total += 1;
         if (wasCorrect) correct += 1;
@@ -721,6 +757,187 @@
         onClick: () => { if (confirm('Reset all progress? This cannot be undone.')) { Store.reset(); handleRoute(); } },
       }),
     ]));
+  }
+
+  // ---------- FACTS (quick reference) ----------
+  function renderFacts(root) {
+    root.appendChild(backLink('#/home', 'Home'));
+    root.appendChild(el('h1', { text: 'Quick facts' }));
+    root.appendChild(el('p', { class: 'muted', text: 'Numbers, dates, names and symbols to memorise. Great for a 5-minute refresh before the test.' }));
+
+    (FACTS.quickReference || []).forEach((group) => {
+      const sec = el('section', { class: 'facts-section' });
+      sec.appendChild(el('h2', { text: group.section }));
+      group.items.forEach((it) => {
+        const row = el('div', { class: 'fact-row' }, [
+          el('div', { class: 'fr-label', text: it.label }),
+          el('div', { class: 'fr-value', text: it.value }),
+          it.detail ? el('div', { class: 'fr-detail', text: it.detail }) : null,
+        ]);
+        sec.appendChild(row);
+      });
+      root.appendChild(sec);
+    });
+  }
+
+  // ---------- FLASHCARDS ----------
+  function renderFlashcards(root) {
+    const deck = (FACTS.flashcards || []).slice();
+    if (!deck.length) return emptyState(root, 'No flashcards available.');
+
+    root.appendChild(backLink('#/home', 'Home'));
+    root.appendChild(el('h1', { text: 'Flashcards' }));
+    root.appendChild(el('p', { class: 'muted', text: 'Tap a card to flip. Swipe right / tap “Got it” if you knew it; swipe left / tap “Missed” to see it again sooner. Keyboard: Space to flip, ← / →.' }));
+
+    let order = shuffle(deck);
+    let idx = 0;
+    let correct = 0, seen = 0;
+    let flipped = false;
+
+    const bar = el('div', { class: 'flash-bar' }, [el('span', { style: 'width:0%' })]);
+    const meta = el('div', { class: 'flash-meta' }, [
+      el('span', { class: 'pos', text: '1 / ' + order.length }),
+      el('span', { class: 'score', text: '0 got it' }),
+    ]);
+    const cardSlot = el('div');
+    const actions = el('div', { class: 'flash-actions' }, [
+      el('button', { type: 'button', class: 'btn btn-wrong', text: 'Missed', onClick: () => resolve(false) }),
+      el('button', { type: 'button', class: 'btn', text: 'Flip', onClick: flip }),
+      el('button', { type: 'button', class: 'btn btn-right', text: 'Got it', onClick: () => resolve(true) }),
+    ]);
+
+    const wrap = el('div', { class: 'flash-wrap' }, [bar, meta, cardSlot, actions]);
+    root.appendChild(wrap);
+
+    function renderCard() {
+      cardSlot.innerHTML = '';
+      if (idx >= order.length) {
+        // session complete — offer reshuffle
+        const done = el('div', { class: 'celebrate' }, [
+          el('h2', { text: 'Deck complete' }),
+          el('p', { text: correct + ' of ' + seen + ' remembered.' }),
+          el('div', { class: 'btn-row' }, [
+            el('button', { type: 'button', class: 'btn btn-primary', text: 'Shuffle and go again', onClick: () => { order = shuffle(deck); idx = 0; correct = 0; seen = 0; flipped = false; updateBar(); renderCard(); } }),
+            el('a', { class: 'btn', href: '#/home', text: 'Home' }),
+          ]),
+        ]);
+        cardSlot.appendChild(done);
+        return;
+      }
+      flipped = false;
+      const c = order[idx];
+      const card = el('div', { class: 'flash-card', tabindex: '0', role: 'button', 'aria-label': 'Flashcard — tap to flip' }, [
+        el('span', { class: 'f-tag', text: c.tag || '' }),
+        el('div', { class: 'f-text', text: c.front }),
+        el('span', { class: 'f-hint', text: 'Tap to flip' }),
+      ]);
+      card.addEventListener('click', flip);
+      attachSwipe(card);
+      cardSlot.appendChild(card);
+      meta.querySelector('.pos').textContent = (idx + 1) + ' / ' + order.length;
+      meta.querySelector('.score').textContent = correct + ' got it';
+    }
+
+    function flip() {
+      const card = cardSlot.querySelector('.flash-card');
+      if (!card) return;
+      const c = order[idx];
+      flipped = !flipped;
+      card.classList.toggle('is-back', flipped);
+      card.querySelector('.f-text').textContent = flipped ? c.back : c.front;
+      card.querySelector('.f-hint').textContent = flipped ? 'Tap to flip back' : 'Tap to flip';
+    }
+
+    function resolve(gotIt) {
+      const card = cardSlot.querySelector('.flash-card');
+      if (!card) return;
+      seen += 1;
+      if (gotIt) correct += 1;
+      card.classList.add(gotIt ? 'flip-out-right' : 'flip-out-left');
+      setTimeout(() => {
+        idx += 1;
+        updateBar();
+        renderCard();
+      }, 250);
+    }
+
+    function updateBar() {
+      const pct = Math.min(100, Math.round((idx / order.length) * 100));
+      bar.firstChild.style.width = pct + '%';
+    }
+
+    function attachSwipe(card) {
+      let startX = 0, startY = 0, dragging = false, moved = 0;
+      const onDown = (ev) => {
+        const p = ev.touches ? ev.touches[0] : ev;
+        startX = p.clientX; startY = p.clientY;
+        dragging = true; moved = 0;
+        card.style.transition = 'none';
+      };
+      const onMove = (ev) => {
+        if (!dragging) return;
+        const p = ev.touches ? ev.touches[0] : ev;
+        const dx = p.clientX - startX;
+        const dy = p.clientY - startY;
+        if (Math.abs(dx) < Math.abs(dy)) return; // let page scroll
+        moved = dx;
+        card.style.transform = 'translateX(' + dx + 'px) rotate(' + (dx / 20) + 'deg)';
+        card.classList.toggle('drag-left', dx < -20);
+        card.classList.toggle('drag-right', dx > 20);
+        ev.preventDefault();
+      };
+      const onUp = () => {
+        if (!dragging) return;
+        dragging = false;
+        card.style.transition = '';
+        card.style.transform = '';
+        card.classList.remove('drag-left', 'drag-right');
+        if (moved > 80) resolve(true);
+        else if (moved < -80) resolve(false);
+      };
+      card.addEventListener('mousedown', onDown);
+      card.addEventListener('mousemove', onMove);
+      card.addEventListener('mouseup', onUp);
+      card.addEventListener('mouseleave', onUp);
+      card.addEventListener('touchstart', onDown, { passive: true });
+      card.addEventListener('touchmove', onMove, { passive: false });
+      card.addEventListener('touchend', onUp);
+    }
+
+    function onKey(ev) {
+      if (ev.key === ' ') { ev.preventDefault(); flip(); }
+      else if (ev.key === 'ArrowRight') resolve(true);
+      else if (ev.key === 'ArrowLeft') resolve(false);
+    }
+    window.addEventListener('keydown', onKey);
+
+    updateBar();
+    renderCard();
+
+    return () => { window.removeEventListener('keydown', onKey); };
+  }
+
+  // ---------- INTERVIEW GUIDE ----------
+  function renderInterview(root) {
+    const iv = FACTS.interview || { sections: [] };
+    root.appendChild(backLink('#/home', 'Home'));
+    root.appendChild(el('h1', { text: 'Citizenship interview' }));
+    if (iv.overview) root.appendChild(el('p', { text: iv.overview }));
+
+    (iv.sections || []).forEach((block) => {
+      const b = el('div', { class: 'interview-block' });
+      b.appendChild(el('h2', { text: block.heading }));
+      const ul = el('ul');
+      (block.points || []).forEach((p) => ul.appendChild(el('li', { text: p })));
+      b.appendChild(ul);
+      root.appendChild(b);
+    });
+
+    if (iv.pledge) {
+      root.appendChild(el('h2', { text: 'The Australian Citizenship Pledge' }));
+      root.appendChild(el('div', { class: 'pledge-box', text: iv.pledge }));
+      if (iv.pledgeNote) root.appendChild(el('p', { class: 'muted small', text: iv.pledgeNote }));
+    }
   }
 
   // ---------- Utilities ----------

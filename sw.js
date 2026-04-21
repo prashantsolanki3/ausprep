@@ -1,4 +1,4 @@
-const VERSION = 'ausprep-v1-' + '1776067200000';
+const VERSION = 'ausprep-v2-' + '1776067800000';
 const APP_SHELL = [
   './',
   './index.html',
@@ -6,6 +6,7 @@ const APP_SHELL = [
   './app.js',
   './data/questions.js',
   './data/content.js',
+  './data/facts.js',
   './manifest.webmanifest',
   './icons/icon-192.png',
   './icons/icon-512.png'
